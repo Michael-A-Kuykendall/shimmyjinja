@@ -87,8 +87,10 @@ impl<'a> Tokenizer<'a> {
             // Must be checked before the general {%/{{{ scan because {#
             // shares the `{` prefix but is neither a block nor a var tag.
             if rest.starts_with("{#") {
-                // Find the closing #} — if absent, consume the rest (malformed template)
-                let close = rest.find("#}").map(|i| i + 2).unwrap_or(rest.len());
+                let Some(close) = rest.find("#}").map(|i| i + 2) else {
+                    self.advance(rest.len());
+                    return Some(Token::Ident("unterminated comment {#".into()));
+                };
                 self.advance(close);
                 // Respect trim_blocks: eat the newline that follows #} if present
                 if self.trim_blocks {
@@ -315,7 +317,7 @@ impl<'a> Tokenizer<'a> {
             if first.is_ascii_digit() {
                 let int_str: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
                 self.advance(int_str.len());
-                let n: i64 = int_str.parse().unwrap_or(0);
+                let Ok(n) = int_str.parse::<i64>() else { return Some(Token::Text(int_str.to_string())); };
                 return Some(Token::IntLit(n));
             }
 
@@ -345,7 +347,7 @@ impl<'a> Tokenizer<'a> {
                                         '\'' => s.push('\''),
                                         '"'  => s.push('"'),
                                         '\\' => s.push('\\'),
-                                        _    => s.push(esc),
+                                        _ => { self.advance(end_idx); return Some(Token::Text(format!("invalid escape {esc}"))); }
                                     }
                                 }
                             }
@@ -384,9 +386,9 @@ impl<'a> Tokenizer<'a> {
                 };
             }
 
-            // Unknown character — skip and continue
-            self.advance(1);
-            self.next_token()
+            // Text is invalid inside a tag. Preserve the offending character for diagnostics.
+            self.advance(first.len_utf8());
+            Some(Token::Text(first.to_string()))
         }
     }
 }

@@ -2,18 +2,18 @@
 
 **語言：** [English](../../README.md) · [简体中文](../zh-CN/README.md) · **繁體中文**
 
-**目前版本：0.5.0。** shimmyjinja 以 Rust 解析 GGUF／Hugging Face `chat_template` 所用的特定 Jinja 類似語法，不需要 Python。Shimmy 與 Airframe 使用它將聊天訊息格式化為模型提示。它不是完整 Jinja2 引擎，亦不進行 GPU 推論。
+**0.6.0 行為變更**。這是 Rust 實作的 Jinja 子集，負責渲染聊天範本。
 
 ## 使用方式
 
 ```toml
 [dependencies]
-shimmyjinja = "0.5.0"
+shimmyjinja = "0.6.0"
 ```
 
 建議使用回傳 `Result` 的非 panic API：`try_render_chat_template` 或 `try_render_chat_template_with_context`。必須明確處理範本錯誤；不應假定任意 Jinja2 擴充功能均受支援。實際語法及介面請參閱[英文 README](../../README.md)與[公開 Rust API](https://docs.rs/shimmyjinja)。
 
-注意：`raise_exception()` 目前為空操作，不會強制執行範本中的角色限制；呼叫端必須自行驗證這些限制。
+支援反向及指定步長的切片、跨迴圈保留 `namespace` 欄位、`split`、`strip`、`lstrip`、`rstrip` 及 `strftime_now`（UTC）。`render_strict_at` 可指定時間。`raise_exception` 會回傳範本提供的錯誤訊息。`render_strict` 會指出不支援的篩選器（如 `tojson`）、函式、測試、方法或切片目標。
 
 ## 穩定性及授權
 

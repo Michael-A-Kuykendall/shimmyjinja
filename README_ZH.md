@@ -1,6 +1,6 @@
 # shimmyjinja
 
-> **版本更新（0.5.0）：** 本文件为早期的扩展中文说明，保留详细示例供参考；请优先阅读已按 0.5.0 现行范围校正的[简体中文 README](docs/zh-CN/README.md)或[繁體中文 README](docs/zh-TW/README.md)。不承诺与完整 Jinja2 或所有模型模板完全兼容。模板错误请优先使用返回 Result 的 `try_render_chat_template` / `try_render_chat_template_with_context`。历史测试数字及模型列表不能视为当前认证清单。
+> **0.6.0 行为变更**。详见[简体中文](docs/zh-CN/README.md)或[繁體中文](docs/zh-TW/README.md)。支持反向和指定步长的切片、跨循环保留 `namespace` 字段、`split`、`strip`、`lstrip`、`rstrip` 和 `strftime_now`（UTC）。`render_strict_at` 可指定时间。`raise_exception` 会返回模板提供的错误消息。`render_strict` 会指出不支持的过滤器（如 `tojson`）、函数、测试、方法或切片目标。
 
 
 [![crates.io](https://img.shields.io/crates/v/shimmyjinja.svg)](https://crates.io/crates/shimmyjinja)
@@ -17,14 +17,14 @@
 |---|---|
 | **shimmyjinja** ← 当前库 | `chat_template` 字符串的 Jinja 风格子集渲染器 |
 | [**shimmytok**](https://crates.io/crates/shimmytok) | 原生读取 GGUF 格式的分词器（BPE/SentencePiece） |
-| [**airframe**](https://github.com/Michael-A-Kuykendall/airframe) | WebGPU 推理服务器，同时使用 shimmytok 和 shimmyjinja |
+| [**airframe**](https://github.com/Michael-A-Kuykendall/airframe) | WebGPU 推理引擎，同时使用 shimmytok 和 shimmyjinja |
 | [**shimmy**](https://github.com/Michael-A-Kuykendall/shimmy) | 基于 Airframe 的 OpenAI 兼容推理服务 |
 
 ---
 
 ## 功能介绍
 
-每个 GGUF 模型文件中都包含一个 `tokenizer.chat_template` 字段——这是一段 Jinja2 模板字符串，用于将对话消息列表格式化为模型所需的提示词。例如（TinyLlama）：
+部分 GGUF 模型文件中包含一个 `tokenizer.chat_template` 字段——这是一段 Jinja2 模板字符串，用于将对话消息列表格式化为模型所需的提示词。例如（TinyLlama）：
 
 ```jinja
 {% for message in messages %}
@@ -56,12 +56,12 @@
 | 内联三元表达式 | `'yes' if flag else 'no'` |
 | `namespace()` | `{% set ns = namespace(found=false) %}` |
 | `set` / 点式 `set` | `{% set ns.found = true %}` |
-| `raise_exception()` | 当前为空操作；调用方必须验证角色及模板约束 |
+| `raise_exception()` | 返回模板指定的错误消息 |
 | 方法调用 | `message.get('content', '')` |
 | 上下文变量 | `bos_token`、`eos_token`、`add_generation_prompt` |
 | 方括号访问 | `message['role']` |
 
-### 已测试的模型系列（使用真实 GGUF 文件验证）
+### 模板测试样例（不代表推理认证）
 
 TinyLlama · Llama 3.2 · Mistral · Gemma 2 · Phi-3 / Phi-3.5 · Qwen 2 · Qwen 3 · DeepSeek-LLM
 
@@ -71,7 +71,7 @@ TinyLlama · Llama 3.2 · Mistral · Gemma 2 · Phi-3 / Phi-3.5 · Qwen 2 · Qwe
 
 ```toml
 [dependencies]
-shimmyjinja = "0.5.0"
+shimmyjinja = "0.6.0"
 ```
 
 ```rust
@@ -117,15 +117,15 @@ cargo test   # 集成、基于属性和文档测试
 测试套件涵盖：
 
 - **边界测试** — 通过公开渲染 API 验证词法分析、解析及求值行为
-- **真实模型模板测试** — 内嵌来自 6 个模型系列的真实 `chat_template` 字符串，无需磁盘文件（21 个）
-- **GGUF 提取测试** — 端对端测试，使用真实 GGUF 文件，文件不存在时自动跳过（9 个）
-- **基于属性的测试** — 13 个 proptest 属性：确定性、无内容丢失、无未解析标签、token 字面量透传、生成提示词抑制、长内容、空输入
+- **模板测试** — 使用内嵌的聊天模板。
+- **GGUF 提取测试** — 文件不存在时跳过。
+- **属性测试** — 检查渲染结果。
 
 ---
 
 ## 设计目标
 
-- **运行时零依赖** — 无 `proc-macro`，无重量级 crate。`Cargo.toml` 的 `[dependencies]` 为空。
+- **日期格式** — 使用 `chrono` 处理 UTC 时间。
 - **`cargo publish` 友好** — 无 `build.rs`，无 C/C++ 编译，无 bindgen。
 - **显式换行语义** — 引擎不会凭空生成换行符；所有空白均来自 JSON 解码后的模板字符串。
 - **模板错误快速失败** — 请使用返回 `Result` 的公开 `try_render_chat_template_with_context`；内部解析器不是公共接口。

@@ -275,18 +275,11 @@ fn gemma2_assistant_role_renamed_to_model() {
 }
 
 #[test]
-fn gemma2_system_role_causes_raise_exception_noop() {
-    // raise_exception() is a no-op in shimmyjinja (returns empty string).
-    // The template should still render the rest of the conversation.
+fn gemma2_system_role_returns_template_error() {
     let ctx = ctx_with("<bos>", "<eos>", true);
-    let msgs = [
-        system_msg("You are helpful."),
-        user_msg("Hi"),
-    ];
-    let out = render(TMPL_GEMMA2, &msgs, &ctx);
-    // Should not panic, and should still have user content
-    assert!(out.contains("<start_of_turn>"),
-        "render should continue after raise_exception noop; got: {out:?}");
+    let msgs = [system_msg("You are helpful."), user_msg("Hi")];
+    let err = shimmyjinja::render_strict(TMPL_GEMMA2, &msgs, &ctx).unwrap_err();
+    assert_eq!(err, shimmyjinja::StrictError::Render("raise_exception: System role not supported".into()));
 }
 
 #[test]

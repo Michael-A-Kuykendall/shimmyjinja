@@ -2,7 +2,15 @@
 
 # shimmyjinja
 
-Current published version: **0.5.0**. This is a Jinja-like subset, not full Jinja2 compatibility or model inference certification. Use the fallible `try_render_chat_template` / `try_render_chat_template_with_context` APIs for untrusted templates; legacy render wrappers panic on errors. Internal `ast`, `eval`, `lexer` and `parser` modules are not public APIs.
+**Behaviour change in 0.6.0.** Strict rendering now names unsupported constructs in errors, including unknown filters, functions, tests, methods and unsupported slice targets. For example, `tojson` fails explicitly. Use `render_strict` to distinguish parsing and rendering errors.
+
+- Slice strings and message lists with a step, including reverse traversal (`messages[::-1]`).
+- Keep `namespace` fields across loop iterations with dotted assignments.
+- Use `split`, `strip`, `lstrip` and `rstrip` to process message text.
+- Format UTC dates with `strftime_now` and supply a fixed clock with `render_strict_at`.
+- Handle the message from `raise_exception` as a rendering error.
+
+This is a Jinja-like subset, not full Jinja2 compatibility or model inference certification. Use the fallible `try_render_chat_template` / `try_render_chat_template_with_context` APIs for untrusted templates; legacy render wrappers panic on errors. Internal `ast`, `eval`, `lexer` and `parser` modules are not public APIs.
 
 [![crates.io](https://img.shields.io/crates/v/shimmyjinja.svg)](https://crates.io/crates/shimmyjinja) [![Trans rights](https://pride-badges.pony.workers.dev/static/v1?label=trans%20rights&stripeWidth=6&stripeColors=5BCEFA,F5A9B8,FFFFFF,F5A9B8,5BCEFA)](https://translifeline.org/) [![LGBTQ+ friendly](https://pride-badges.pony.workers.dev/static/v1?label=lgbtq%2B%20friendly&stripeWidth=6&stripeColors=E40303,FF8C00,FFED00,008026,24408E,732982)](https://www.thetrevorproject.org/)
 [![docs.rs](https://docs.rs/shimmyjinja/badge.svg)](https://docs.rs/shimmyjinja)
@@ -76,7 +84,7 @@ Implemented syntax includes the following; unsupported templates must be handled
 | Inline ternary | `'yes' if flag else 'no'` |
 | `namespace()` | `{% set ns = namespace(found=false) %}` |
 | `set` / dotted `set` | `{% set ns.found = true %}` |
-| `raise_exception()` | Currently a no-op; callers must validate role/template constraints themselves |
+| `raise_exception()` | Returns the supplied message as an error |
 | Method calls | `message.get('content', '')` |
 | Context variables | `bos_token`, `eos_token`, `add_generation_prompt` |
 | Bracket access | `message['role']` |
@@ -91,7 +99,7 @@ TinyLlama · Llama 3.2 · Mistral · Gemma 2 · Phi-3 / Phi-3.5 · Qwen 2 · Qwe
 
 ```toml
 [dependencies]
-shimmyjinja = "0.5.0"
+shimmyjinja = "0.6.0"
 ```
 
 ```rust
@@ -138,15 +146,15 @@ cargo test          # integration, property-based and documentation tests
 The test suite covers:
 
 - **Edge-case tests** — lexer, parser and evaluator behavior through the public rendering API
-- **Real model templates** — embedded verbatim `chat_template` strings from 6 model families, disk-free (21 tests)
-- **GGUF extraction tests** — end-to-end with real GGUF files on disk, skip-if-missing (9 tests)
-- **Property-based tests** — 13 proptest properties: determinism, no content loss, no unresolved tags, token literal pass-through, generation-prompt suppression, long content, empty input
+- Embedded chat templates and property tests
+- GGUF extraction tests that skip missing model files
+- Strict error, expression and UTC clock tests
 
 ---
 
 ## Design goals
 
-- **Zero dependencies at runtime** — no `proc-macro`, no heavy crates. The `[dependencies]` section of `Cargo.toml` is empty.
+- UTC date formatting uses `chrono`.
 - **`cargo publish` clean** — no `build.rs`, no C/C++ compilation, no bindgen.
 - **Explicit newline semantics** — no newlines are invented by the engine; all whitespace comes from the template string after JSON decoding.
 - **Fallible rendering** — `try_render_chat_template_with_context` returns `Err` on template failures. The internal parser is not a public API.

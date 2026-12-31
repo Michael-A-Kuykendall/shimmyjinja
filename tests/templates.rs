@@ -203,9 +203,7 @@ fn mistral_basic() {
 }
 
 #[test]
-fn raise_exception_is_noop() {
-    // Templates sometimes call raise_exception in an else branch.
-    // It should produce no output, not crash.
+fn raise_exception_rejects_unexpected_role() {
     let template = concat!(
         "{% for message in messages %}",
             "{% if message['role'] == 'user' %}",
@@ -216,8 +214,8 @@ fn raise_exception_is_noop() {
         "{% endfor %}"
     );
     let messages = vec![user("hello"), system("system prompt")];
-    let rendered = render_chat_template_with_context(template, &messages, &RenderContext::new());
-    assert_eq!(rendered, "hello");
+    let err = shimmyjinja::render_strict(template, &messages, &RenderContext::new()).unwrap_err();
+    assert_eq!(err, shimmyjinja::StrictError::Render("raise_exception: Unexpected role".into()));
 }
 
 // ── Gemma ──────────────────────────────────────────────────────────────────

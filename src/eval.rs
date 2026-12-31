@@ -119,7 +119,27 @@ impl Evaluator {
                     // If blocks don't push scopes, so this correctly modifies
                     // the enclosing for-loop scope (or root scope) as Jinja2 does.
                     let val = self.eval_expr(expr)?;
-                    self.set_local(name.clone(), val);
+                    if let Some((base, field)) = name.split_once('.') {
+                        let scope = self.scopes.iter_mut().rev().find(|s| s.contains_key(base))
+                            .ok_or_else(|| format!("unknown namespace {name}"))?;
+                        if !scope.contains_key(&format!("@{base}")) {
+                            return Err(format!("not a namespace: {name}"));
+                        }
+                        if let Some(Value::Map(fields)) = scope.get_mut(base) {
+                            fields.insert(field.to_owned(), val);
+                        }
+                    } else {
+                        // Marker keys cannot collide with template identifiers.
+                        if let Some(scope) = self.scopes.last_mut() {
+                            let marker = format!("@{name}");
+                            if matches!(expr, Expr::Call(f, _) if f == "namespace") {
+                                scope.insert(marker, Value::Bool(true));
+                            } else {
+                                scope.remove(&marker);
+                            }
+                        }
+                        self.set_local(name.clone(), val);
+                    }
                 }
             }
         }
@@ -181,6 +201,12 @@ impl Evaluator {
 
             Expr::BinOp(lhs_expr, op, rhs_expr) => {
                 let l = self.eval_expr(lhs_expr)?;
+                if matches!(op, BinOp::And) && !l.is_truthy() {
+                    return Ok(l);
+                }
+                if matches!(op, BinOp::Or) && l.is_truthy() {
+                    return Ok(l);
+                }
                 let r = self.eval_expr(rhs_expr)?;
                 match op {
                     BinOp::Eq  => Ok(Value::Bool(l == r)),
@@ -235,9 +261,20 @@ impl Evaluator {
             Expr::Filter(inner, name, args) => {
                 let val = self.eval_expr(inner)?;
                 match name.as_str() {
+                    "strip" | "lstrip" | "rstrip" | "split" => self.string_method(name, val, args),
+                    "first" | "last" => {
+                        let first = name == "first";
+                        match val {
+                            Value::Array(items) => Ok(if first { items.first() } else { items.last() }
+                                .cloned().unwrap_or(Value::Null)),
+                            Value::String(s) => Ok(if first { s.chars().next() } else { s.chars().next_back() }
+                                .map(|c| Value::String(c.to_string())).unwrap_or(Value::Null)),
+                            _ => Err(format!("{name} requires a sequence")),
+                        }
+                    }
                     "trim" => match val {
                         Value::String(s) => Ok(Value::String(s.trim().to_string())),
-                        other => Ok(other),
+                        _ => Err(format!("unsupported type for {name}")),
                     },
                     "default" | "d" => {
                         let is_falsy = matches!(&val, Value::Null)
@@ -254,34 +291,59 @@ impl Evaluator {
                     }
                     "upper" => match val {
                         Value::String(s) => Ok(Value::String(s.to_uppercase())),
-                        other => Ok(other),
+                        _ => Err(format!("unsupported type for {name}")),
                     },
                     "lower" => match val {
                         Value::String(s) => Ok(Value::String(s.to_lowercase())),
-                        other => Ok(other),
+                        _ => Err(format!("unsupported type for {name}")),
                     },
                     "length" | "count" => match &val {
-                        Value::String(s)  => Ok(Value::Int(s.len() as i64)),
+                        Value::String(s)  => Ok(Value::Int(s.chars().count() as i64)),
                         Value::Array(a)   => Ok(Value::Int(a.len() as i64)),
                         _ => Ok(Value::Int(0)),
                     },
-                    // Unknown filter: return value unchanged (graceful degradation)
-                    _ => Ok(val),
+                    _ => Err(format!("unsupported filter {name}")),
                 }
             }
 
-            Expr::Call(func_name, _args) => {
-                match func_name.as_str() {
-                    // raise_exception(...) is a Jinja2 macro used in some templates as a
-                    // guard. We treat it as a no-op (return empty string) so that the
-                    // rest of the template renders correctly.
-                    "raise_exception" => Ok(Value::String(String::new())),
-                    // namespace() returns an empty Map (Jinja2 scoped namespace object)
-                    "namespace" => Ok(Value::Map(HashMap::new())),
-                    // Unknown function calls return Null (renders as empty)
-                    _ => Ok(Value::Null),
+            Expr::Call(name, args) if name == "::" => match self.eval_expr(&args[1])? {
+                Value::Int(step) => self.slice(&args[0], step),
+                _ => Err("slice step must be an integer".into()),
+            },
+            Expr::Call(name, args) if name == "namespace" => {
+                let mut fields = HashMap::new();
+                for arg in args {
+                    let Expr::Call(key, values) = arg else {
+                        return Err("namespace requires keyword arguments".into());
+                    };
+                    let field = key.strip_prefix('=').ok_or("namespace requires keyword arguments")?;
+                    if fields.insert(field.to_owned(), self.eval_expr(&values[0])?).is_some() {
+                        return Err(format!("duplicate namespace field {field}"));
+                    }
                 }
+                Ok(Value::Map(fields))
             }
+            Expr::Call(name, args) if name == "raise_exception" || name == "strftime_now" => {
+                let [arg] = args.as_slice() else {
+                    return Err(format!("{name} requires one string argument"));
+                };
+                let Value::String(text) = self.eval_expr(arg)? else {
+                    return Err(format!("{name} requires a string"));
+                };
+                if name == "raise_exception" {
+                    return Err(format!("raise_exception: {text}"));
+                }
+                let Some(Value::Int(seconds)) = self.get_var("@clock") else {
+                    return Err("strftime_now: missing clock".into());
+                };
+                let now = chrono::DateTime::from_timestamp(seconds, 0)
+                    .ok_or("strftime_now: time out of range")?;
+                let mut output = String::new();
+                std::fmt::write(&mut output, format_args!("{}", now.format(&text)))
+                    .map_err(|_| format!("strftime_now: invalid format {text}"))?;
+                Ok(Value::String(output))
+            }
+            Expr::Call(name, _) => Err(format!("unsupported function {name}")),
 
             Expr::Ternary(cond, then_val, else_val) => {
                 let c = self.eval_expr(cond)?;
@@ -305,37 +367,73 @@ impl Evaluator {
                     "mapping"         =>  matches!(val, Value::Map(_)),
                     "true"            =>  val.is_truthy(),
                     "false"           => !val.is_truthy(),
-                    // Unknown test name — safe false (graceful degradation)
-                    _                 => false,
+                    _ => return Err(format!("unsupported test {test_name}")),
                 };
                 Ok(Value::Bool(if *negated { !result } else { result }))
             }
 
-            Expr::Slice(obj_expr, start_expr, end_expr) => {
-                let obj = self.eval_expr(obj_expr)?;
-                match obj {
-                    Value::Array(a) => {
-                        let len = a.len() as i64;
-                        let start = match start_expr {
-                            Some(e) => match self.eval_expr(e)? {
-                                Value::Int(n) => (if n < 0 { len + n } else { n }).clamp(0, len) as usize,
-                                _ => 0,
-                            },
-                            None => 0,
-                        };
-                        let end = match end_expr {
-                            Some(e) => match self.eval_expr(e)? {
-                                Value::Int(n) => (if n < 0 { len + n } else { n }).clamp(0, len) as usize,
-                                _ => len as usize,
-                            },
-                            None => len as usize,
-                        };
-                        Ok(Value::Array(a[start.min(a.len())..end.min(a.len())].to_vec()))
-                    }
-                    // Slicing a non-array is a no-op — return original value
-                    other => Ok(other),
-                }
-            }
+            Expr::Slice(..) => self.slice(expr, 1),
         }
+    }
+    fn slice(&self, expr: &Expr, step: i64) -> Result<Value, String> {
+        let Expr::Slice(target, start, end) = expr else {
+            return Err("invalid slice".into());
+        };
+        if step == 0 {
+            return Err("slice step cannot be zero".into());
+        }
+        let value = self.eval_expr(target)?;
+        let len = match &value {
+            Value::Array(items) => items.len(),
+            Value::String(s) => s.chars().count(),
+            _ => return Err("unsupported slice target".into()),
+        } as i64;
+        let (low, high) = if step > 0 { (0, len) } else { (-1, len - 1) };
+        let bound = |arg: &Option<Box<Expr>>, default| {
+            let Some(arg) = arg else { return Ok(default) };
+            match self.eval_expr(arg)? {
+                Value::Int(n) => Ok((if n < 0 { len + n } else { n }).clamp(low, high)),
+                _ => Err(String::from("slice bound must be an integer")),
+            }
+        };
+        let first = bound(start, if step > 0 { low } else { high })?;
+        let stop = bound(end, if step > 0 { high } else { low })?;
+        let indices = std::iter::successors(Some(first), |n| n.checked_add(step))
+            .take_while(|&n| if step > 0 { n < stop } else { n > stop })
+            .map(|n| n as usize);
+        match value {
+            Value::Array(items) => Ok(Value::Array(indices.map(|i| items[i].clone()).collect())),
+            Value::String(s) => {
+                let chars: Vec<_> = s.chars().collect();
+                Ok(Value::String(indices.map(|i| chars[i]).collect()))
+            }
+            _ => unreachable!(),
+        }
+    }
+    fn string_method(&self, name: &str, value: Value, args: &[Expr]) -> Result<Value, String> {
+        let Value::String(s) = value else {
+            return Err(format!("{name} requires a string"));
+        };
+        let param = match args.first().map(|arg| self.eval_expr(arg)).transpose()? {
+            Some(Value::String(text)) => Some(text),
+            None => None,
+            _ => return Err(format!("{name} requires a string argument")),
+        };
+        let matches = |c: char| param.as_ref().map_or_else(|| c.is_whitespace(), |set| set.contains(c));
+        let text = match name {
+            "strip" => s.trim_matches(matches),
+            "lstrip" => s.trim_start_matches(matches),
+            "rstrip" => s.trim_end_matches(matches),
+            "split" => {
+                let item = |part: &str| Value::String(part.to_owned());
+                return Ok(Value::Array(match param.as_deref() {
+                    Some("") => return Err("split separator is empty".into()),
+                    Some(sep) => s.split(sep).map(item).collect(),
+                    None => s.split_whitespace().map(item).collect(),
+                }));
+            }
+            _ => return Err(format!("unsupported method {name}")),
+        };
+        Ok(Value::String(text.to_owned()))
     }
 }

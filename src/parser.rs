@@ -86,7 +86,13 @@ impl<'a> Parser<'a> {
         }
         Ok(nodes)
     }
-
+    pub fn parse_template(&mut self) -> Result<Template, String> {
+        let nodes = self.parse()?;
+        if let Some(tag) = self.peek(1).cloned().or_else(|| self.peek(0).cloned()) {
+            return Err(format!("unexpected top-level syntax: {:?}", tag));
+        }
+        Ok(nodes)
+    }
     fn parse_for(&mut self) -> Result<Node, String> {
         self.expect(Token::For)?;
         let target = match self.consume() {
@@ -163,18 +169,12 @@ impl<'a> Parser<'a> {
             Some(Token::Ident(s)) => s,
             t => return Err(format!("Expected identifier after 'set', got {:?}", t)),
         };
-        // Handle dotted assignment: ns.foo = expr
-        // Parsed as flat key "ns.foo" — attribute gets discarded in eval (no-op for namespace).
-        let name = if let Some(Token::Dot) = self.peek(0) {
-            let mut parts = vec![base];
-            while let Some(Token::Dot) = self.peek(0) {
-                self.consume(); // .
-                match self.consume() {
-                    Some(Token::Ident(s)) => parts.push(s),
-                    t => return Err(format!("Expected ident after '.' in set, got {:?}", t)),
-                }
+        let name = if matches!(self.peek(0), Some(Token::Dot)) {
+            self.consume();
+            match self.consume() {
+                Some(Token::Ident(attr)) => format!("{base}.{attr}"),
+                other => return Err(format!("invalid namespace field {other:?}")),
             }
-            parts.join(".")
         } else {
             base
         };
@@ -289,6 +289,11 @@ impl<'a> Parser<'a> {
                         Some(Token::True)     => "true".to_string(),
                         t => return Err(format!("Expected test name after 'is', got {:?}", t)),
                     };
+                    if !matches!(test_name.as_str(), "defined" | "undefined" | "none" | "None" |
+                        "string" | "integer" | "number" | "boolean" | "iterable" | "sequence" |
+                        "mapping" | "true" | "false") {
+                        return Err(format!("unsupported test {test_name}"));
+                    }
                     lhs = Expr::IsTest(Box::new(lhs), negated, test_name);
                 }
                 Some(Token::Lt) => {
@@ -355,12 +360,16 @@ impl<'a> Parser<'a> {
                     self.consume();
                     match self.consume() {
                         Some(Token::Ident(attr)) => {
-                            // If followed by `(`, this is a method call: obj.method(args)
-                            // Treat as a filter for eval purposes.
-                            if let Some(Token::LParen) = self.peek(0) {
-                                self.consume(); // (
+                            if matches!(self.peek(0), Some(Token::LParen)) {
+                                if !matches!(attr.as_str(), "split" | "strip" | "lstrip" | "rstrip") {
+                                    return Err(format!("unsupported method {attr}"));
+                                }
+                                self.consume();
                                 let args = self.parse_args()?;
                                 self.expect(Token::RParen)?;
+                                if args.len() > 1 {
+                                    return Err(format!("unsupported arguments to {attr}"));
+                                }
                                 expr = Expr::Filter(Box::new(expr), attr, args);
                             } else {
                                 expr = Expr::Attribute(Box::new(expr), attr);
@@ -371,33 +380,35 @@ impl<'a> Parser<'a> {
                 }
                 Some(Token::LBracket) => {
                     self.consume(); // [
-                    // Check for slice: [:end], [start:], [start:end], vs plain [idx]
-                    if let Some(Token::Colon) = self.peek(0) {
-                        // [:end] or [:]  — start is None
-                        self.consume(); // :
-                        let end = if let Some(Token::RBracket) = self.peek(0) {
-                            None
-                        } else {
-                            Some(Box::new(self.parse_expr()?))
-                        };
-                        self.expect(Token::RBracket)?;
-                        expr = Expr::Slice(Box::new(expr), None, end);
+                    let start = if matches!(self.peek(0), Some(Token::Colon)) {
+                        None
                     } else {
-                        let idx = self.parse_expr()?;
-                        if let Some(Token::Colon) = self.peek(0) {
-                            // [start:] or [start:end]
-                            self.consume(); // :
-                            let end = if let Some(Token::RBracket) = self.peek(0) {
+                        Some(Box::new(self.parse_expr()?))
+                    };
+                    if matches!(self.peek(0), Some(Token::Colon)) {
+                        self.consume();
+                        let end = match self.peek(0) {
+                            Some(Token::Colon | Token::RBracket) => None,
+                            _ => Some(Box::new(self.parse_expr()?)),
+                        };
+                        let step = if matches!(self.peek(0), Some(Token::Colon)) {
+                            self.consume();
+                            if matches!(self.peek(0), Some(Token::RBracket)) {
                                 None
                             } else {
-                                Some(Box::new(self.parse_expr()?))
-                            };
-                            self.expect(Token::RBracket)?;
-                            expr = Expr::Slice(Box::new(expr), Some(Box::new(idx)), end);
+                                Some(self.parse_expr()?)
+                            }
                         } else {
-                            self.expect(Token::RBracket)?;
-                            expr = Expr::Index(Box::new(expr), Box::new(idx));
+                            None
+                        };
+                        self.expect(Token::RBracket).map_err(|e| format!("slice: {e}"))?;
+                        expr = Expr::Slice(Box::new(expr), start, end);
+                        if let Some(step) = step {
+                            expr = Expr::Call("::".into(), vec![expr, step]);
                         }
+                    } else {
+                        self.expect(Token::RBracket)?;
+                        expr = Expr::Index(Box::new(expr), start.ok_or("missing index")?);
                     }
                 }
                 Some(Token::Pipe) => {
@@ -408,6 +419,9 @@ impl<'a> Parser<'a> {
                             return Err(format!("Expected filter name after '|', got {:?}", t))
                         }
                     };
+                    if !matches!(filter_name.as_str(), "tojson" | "first" | "last" | "trim" | "upper" | "lower" | "count" | "length" | "default" | "d") {
+                        return Err(format!("unsupported filter {filter_name}"));
+                    }
                     let args = if let Some(Token::LParen) = self.peek(0) {
                         self.consume(); // (
                         let a = self.parse_args()?;
@@ -416,6 +430,10 @@ impl<'a> Parser<'a> {
                     } else {
                         Vec::new()
                     };
+                    let max_args = usize::from(matches!(filter_name.as_str(), "default" | "d"));
+                    if filter_name != "tojson" && args.len() > max_args {
+                        return Err(format!("unsupported arguments to {filter_name}"));
+                    }
                     expr = Expr::Filter(Box::new(expr), filter_name, args);
                 }
                 _ => break,
@@ -440,7 +458,10 @@ impl<'a> Parser<'a> {
             Some(Token::Ident(s)) => {
                 // Function call: ident(args)
                 if let Some(Token::LParen) = self.peek(0) {
-                    self.consume(); // (
+                    if !matches!(s.as_str(), "namespace" | "raise_exception" | "strftime_now") {
+                        return Err(format!("unsupported function {s}"));
+                    }
+                    self.consume();
                     let args = self.parse_args()?;
                     self.expect(Token::RParen)?;
                     Ok(Expr::Call(s, args))
@@ -465,14 +486,17 @@ impl<'a> Parser<'a> {
             return Ok(args);
         }
         loop {
-            // Keyword argument: ident = expr  → discard key, keep value
             if matches!(self.peek(0), Some(Token::Ident(_)))
                 && matches!(self.peek(1), Some(Token::Assign))
             {
-                self.consume(); // key name
-                self.consume(); // =
+                if let Some(Token::Ident(key)) = self.consume() {
+                    self.consume();
+                    // Keyword nodes use an internal prefix unavailable to Jinja identifiers.
+                    args.push(Expr::Call(format!("={key}"), vec![self.parse_expr()?]));
+                }
+            } else {
+                args.push(self.parse_expr()?);
             }
-            args.push(self.parse_expr()?);
             if let Some(Token::Comma) = self.peek(0) {
                 self.consume(); // ,
                 if let Some(Token::RParen) = self.peek(0) {

@@ -5,6 +5,16 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ---
 
+## [0.6.0] — 2026-12-31
+
+**Behaviour change in 0.6.0.** Strict rendering now names unsupported constructs in errors, including unknown filters, functions, tests, methods and unsupported slice targets. For example, `tojson` fails explicitly. Use `render_strict` to distinguish parsing and rendering errors.
+
+- Slice strings and message lists with a step, including reverse traversal (`messages[::-1]`).
+- Keep `namespace` fields across loop iterations with dotted assignments.
+- Use `split`, `strip`, `lstrip` and `rstrip` to process message text.
+- Format UTC dates with `strftime_now` and supply a fixed clock with `render_strict_at`.
+- Handle the message from `raise_exception` as a rendering error.
+
 ## [0.5.0] — 2026-05-31
 
 ### Added

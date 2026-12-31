@@ -131,9 +131,17 @@ pub fn try_render_chat_template_with_context(
     messages: &[ChatMessage],
     ctx: &RenderContext,
 ) -> Result<String, RenderError> {
+    crate::render_strict(template, messages, ctx).map_err(|e| e.to_string())
+}
+pub(crate) fn render_checked(
+    template: &str,
+    messages: &[ChatMessage],
+    ctx: &RenderContext,
+    timestamp: i64,
+) -> Result<String, crate::StrictError> {
 
     let mut parser = Parser::new(template);
-    let ast = parser.parse().map_err(|e| format!("parse error: {}", e))?;
+    let ast = parser.parse_template().map_err(crate::StrictError::Parse)?;
 
     let mut context = HashMap::new();
 
@@ -157,6 +165,8 @@ pub fn try_render_chat_template_with_context(
         context.insert(k.clone(), Value::Bool(*v));
     }
 
+    context.insert("strftime_now".into(), Value::Bool(true));
+    context.insert("@clock".into(), Value::Int(timestamp));
     let mut eval = Evaluator::new(context);
-    eval.render(&ast).map_err(|e| format!("render error: {}", e))
+    eval.render(&ast).map_err(crate::StrictError::Render)
 }
